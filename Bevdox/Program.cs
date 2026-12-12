@@ -30,43 +30,9 @@ var progress = new InlineProgress<string>(s =>
 
 Task<DiscoveryResult>? refreshTask = StartRefresh();
 
-if (config.Instances.Count == 0)
-{
-    // No cache — must wait for discovery
-    Console.WriteLine("Bevdox - DevBox RDP Launcher");
-    Console.Write($"  {RefreshText()}");
-    while (!refreshTask.IsCompleted)
-    {
-        await Task.Delay(200, cts.Token);
-        Console.SetCursorPosition(0, Console.CursorTop);
-        Console.Write($"  {RefreshText(),-60}");
-    }
-    Console.WriteLine();
-
-    try
-    {
-        var result = await refreshTask;
-        config = ConfigStore.Merge(config, result.Instances, result.Failures);
-        await configStore.SaveAsync(config, cts.Token);
-        refreshTask = null;
-        refreshError = FailureSummary(result);
-    }
-    catch (Exception ex)
-    {
-        Console.WriteLine($"  Failed: {ex.Message}");
-        return 1;
-    }
-}
-
-if (config.Instances.Count == 0)
-{
-    Console.WriteLine("  No Dev Box instances found.");
-    if (refreshError is not null) Console.WriteLine($"  {refreshError}");
-    return 0;
-}
-
 // Main loop
 int selectedIndex = 0;
+string? orderError = null;
 bool redraw = true;
 string lastRenderedStatus = "";
 Task<ConsoleKeyInfo>? keyTask = null;
@@ -96,7 +62,11 @@ while (!cts.Token.IsCancellationRequested)
         try
         {
             var result = await refreshTask;
+            var selectedId = config.Instances.ElementAtOrDefault(selectedIndex)?.UniqueId;
             config = ConfigStore.Merge(config, result.Instances, result.Failures);
+            var refreshedIndex = config.Instances.FindIndex(i =>
+                string.Equals(i.UniqueId, selectedId, StringComparison.OrdinalIgnoreCase));
+            if (refreshedIndex >= 0) selectedIndex = refreshedIndex;
             await configStore.SaveAsync(config, cts.Token);
             refreshError = FailureSummary(result);
         }
@@ -139,8 +109,8 @@ while (!cts.Token.IsCancellationRequested)
         redraw = true;
     }
 
-    var sorted = config.Instances.OrderBy(i => i.EffectiveName, StringComparer.OrdinalIgnoreCase).ToList();
-    if (selectedIndex >= sorted.Count) selectedIndex = sorted.Count - 1;
+    var instances = config.Instances;
+    selectedIndex = Math.Clamp(selectedIndex, 0, Math.Max(instances.Count - 1, 0));
 
     // Check if status text changed — update just the status line
     var activity = ActivityText();
@@ -158,9 +128,18 @@ while (!cts.Token.IsCancellationRequested)
         DisplayStatusLine(config, activity);
         lastRenderedStatus = activity;
         Console.WriteLine();
-        DisplayMenu(sorted, selectedIndex);
+        if (instances.Count > 0)
+            DisplayMenu(instances, selectedIndex);
+        else
+            Console.WriteLine(refreshTask is not null
+                ? "  Looking for Dev Box instances..."
+                : refreshError is not null
+                    ? "  No cached Dev Box instances. Press R to retry."
+                    : "  No Dev Box instances found. Press R to reload.");
         Console.WriteLine();
-        Console.Write("  ↑↓ Navigate  Enter/1-9 Launch  Esc Cancel launch  N Rename  R Reload  Q Quit");
+        Console.Write(instances.Count > 0
+            ? "  ↑↓ Navigate  Shift+↑↓ Move  Enter/1-9 Launch  Esc Cancel launch  N Rename  R Reload  Q Quit"
+            : "  R Reload  Q Quit");
         redraw = false;
     }
 
@@ -204,16 +183,46 @@ while (!cts.Token.IsCancellationRequested)
         _ => -1
     };
 
-    if (digitValue >= 1 && digitValue <= sorted.Count)
+    if (digitValue >= 1 && digitValue <= instances.Count)
     {
         selectedIndex = digitValue - 1;
-        StartLaunch(sorted[selectedIndex]);
+        StartLaunch(instances[selectedIndex]);
         redraw = true;
         continue;
     }
 
     switch (key.Key)
     {
+        case ConsoleKey.UpArrow when (key.Modifiers & ConsoleModifiers.Shift) != 0:
+        case ConsoleKey.DownArrow when (key.Modifiers & ConsoleModifiers.Shift) != 0:
+        {
+            var destination = selectedIndex + (key.Key == ConsoleKey.UpArrow ? -1 : 1);
+            if (instances.Count == 0 || destination < 0 || destination >= instances.Count)
+                break;
+
+            var reordered = new List<DevBoxInstance>(instances);
+            (reordered[selectedIndex], reordered[destination]) = (reordered[destination], reordered[selectedIndex]);
+            var candidate = new BevdoxConfig
+            {
+                LastRefreshUtc = config.LastRefreshUtc,
+                Instances = reordered
+            };
+            try
+            {
+                await configStore.SaveAsync(candidate, cts.Token);
+                config = candidate;
+                selectedIndex = destination;
+                orderError = null;
+            }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+            catch (Exception ex)
+            {
+                orderError = $"✗ Could not save order: {FirstLine(ex.Message)}";
+            }
+            redraw = true;
+            break;
+        }
+
         case ConsoleKey.UpArrow:
             if (selectedIndex > 0)
             {
@@ -223,15 +232,15 @@ while (!cts.Token.IsCancellationRequested)
             break;
 
         case ConsoleKey.DownArrow:
-            if (selectedIndex < sorted.Count - 1)
+            if (selectedIndex < instances.Count - 1)
             {
                 selectedIndex++;
                 redraw = true;
             }
             break;
 
-        case ConsoleKey.Enter:
-            StartLaunch(sorted[selectedIndex]);
+        case ConsoleKey.Enter when instances.Count > 0:
+            StartLaunch(instances[selectedIndex]);
             redraw = true;
             break;
 
@@ -257,9 +266,9 @@ while (!cts.Token.IsCancellationRequested)
         case ConsoleKey.N:
         {
             // Renaming reads a whole line synchronously; don't start it while a launch is pending
-            if (launchTask is not null) break;
+            if (launchTask is not null || instances.Count == 0) break;
             Console.WriteLine();
-            await HandleRenameAsync(sorted, selectedIndex, config, configStore, cts.Token);
+            await HandleRenameAsync(instances, selectedIndex, config, configStore, cts.Token);
             redraw = true;
             break;
         }
@@ -312,6 +321,7 @@ string ActivityText()
     else if (launchError is not null) parts.Add(launchError);
     if (refreshTask is not null) parts.Add($"⟳ {RefreshText()}");
     else if (refreshError is not null) parts.Add(refreshError);
+    if (orderError is not null) parts.Add(orderError);
     return string.Join("  │ ", parts);
 }
 
@@ -419,9 +429,9 @@ static void DisplayMenu(List<DevBoxInstance> instances, int selectedIndex)
     }
 }
 
-static async Task HandleRenameAsync(List<DevBoxInstance> sorted, int selectedIndex, BevdoxConfig config, ConfigStore configStore, CancellationToken ct)
+static async Task HandleRenameAsync(List<DevBoxInstance> instances, int selectedIndex, BevdoxConfig config, ConfigStore configStore, CancellationToken ct)
 {
-    var target = sorted[selectedIndex];
+    var target = instances[selectedIndex];
     Console.Write($"  New name for '{target.EffectiveName}' (empty to reset): ");
     var newName = Console.ReadLine()?.Trim();
 

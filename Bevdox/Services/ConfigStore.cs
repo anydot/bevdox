@@ -46,7 +46,7 @@ public sealed class ConfigStore
     }
 
     /// <summary>
-    /// Merges fresh discovery results into the existing config, preserving user renames.
+    /// Merges fresh discovery results into the existing config, preserving user order and renames.
     /// Cached instances of projects that failed to respond are kept rather than dropped.
     /// </summary>
     public static BevdoxConfig Merge(BevdoxConfig existing, List<DevBoxInstance> freshInstances, IReadOnlyCollection<ProjectFailure>? failedProjects = null)
@@ -60,24 +60,28 @@ public sealed class ConfigStore
                 .ToList();
         }
 
-        var renameMap = existing.Instances
-            .Where(i => i.DisplayName is not null)
-            .ToDictionary(i => i.UniqueId, i => i.DisplayName, StringComparer.OrdinalIgnoreCase);
+        var remaining = freshInstances.ToDictionary(i => i.UniqueId, StringComparer.OrdinalIgnoreCase);
+        var ordered = new List<DevBoxInstance>();
 
-        foreach (var instance in freshInstances)
+        foreach (var cached in existing.Instances)
         {
-            if (renameMap.TryGetValue(instance.UniqueId, out var displayName))
-                instance.DisplayName = displayName;
+            if (!remaining.Remove(cached.UniqueId, out var instance))
+                continue;
+
+            if (cached.DisplayName is not null)
+                instance.DisplayName = cached.DisplayName;
+            ordered.Add(instance);
         }
 
-        // Guard: don't wipe out a valid cache with empty results (likely auth failure)
-        if (freshInstances.Count == 0 && existing.Instances.Count > 0)
-            return existing;
+        // Discovery completes projects in parallel; only new machines need a deterministic order.
+        ordered.AddRange(remaining.Values
+            .OrderBy(i => i.EffectiveName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(i => i.UniqueId, StringComparer.OrdinalIgnoreCase));
 
         return new BevdoxConfig
         {
             LastRefreshUtc = DateTimeOffset.UtcNow,
-            Instances = freshInstances
+            Instances = ordered
         };
     }
 }

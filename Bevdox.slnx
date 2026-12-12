@@ -1,3 +1,4 @@
 <Solution>
   <Project Path="Bevdox/Bevdox.csproj" />
+  <Project Path="Bevdox.Tests/Bevdox.Tests.csproj" />
 </Solution>

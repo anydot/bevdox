@@ -10,6 +10,7 @@ A fast, keyboard-driven terminal UI for discovering and launching [Microsoft Dev
 - **Keyboard-driven menu** — arrow keys, number keys (1–9), Enter to launch, with highlighted selection
 - **ms-avd protocol launch** — opens the selected Dev Box in Windows Remote Desktop Client (supports running, hibernated, and stopped instances)
 - **Instance renaming** — assign friendly display names that persist across refreshes
+- **Custom ordering** — move instances with Shift+↑/↓; the saved order survives refreshes and new machines appear at the end
 - **OneDrive-synced config** — cache file stored in `.config/bevdox` under your OneDrive folder, available on any machine
 
 ## Requirements
@@ -46,12 +47,13 @@ Bevdox - DevBox RDP Launcher
   3   my-devbox                      anotherproject       Running      westus3
   4   test-box                       testproject          Stopped      eastus
 
-  ↑↓ Navigate  Enter/1-9 Launch  Esc Cancel launch  N Rename  R Reload  Q Quit
+  ↑↓ Navigate  Shift+↑↓ Move  Enter/1-9 Launch  Esc Cancel launch  N Rename  R Reload  Q Quit
 ```
 
 | Key | Action |
 |-----|--------|
 | `↑` / `↓` | Move selection up/down |
+| `Shift+↑` / `Shift+↓` | Move selected Dev Box up/down one row and save immediately (no wrapping) |
 | `Enter` | Launch selected Dev Box |
 | `1`–`9` | Launch Dev Box by number |
 | `Esc` | Cancel a pending launch |
@@ -74,8 +76,11 @@ The instance list is cached as JSON at `{OneDrive}/.config/bevdox`. The cache in
 - Last refresh timestamp
 - All discovered instances with their state, project, location, and pool
 - User-assigned display names (preserved across refreshes)
+- Display order, using the existing instances array sequence
 
-On startup, if the cache is available, it's shown immediately. A background refresh runs automatically; if the cache is older than 1 hour, a fresh discovery is triggered. The merge logic protects against empty results (e.g., from auth failures) overwriting a valid cache. If a background refresh fails, the error is shown in the status line until the next refresh.
+On startup, cached instances appear immediately in their stored array order, rather than alphabetical order. A background refresh updates their details without changing their order or display names. Newly discovered machines append at the end, alphabetically within that new batch. Removed machines disappear without reordering the remaining machines.
+
+A failed project query retains that project's cached machines in place. If discovery fails, the cache is not cleared and the error appears in the status line. Successful discovery can remove every machine; the empty menu still supports `R` to reload and `Q` to quit. Reordering saves immediately; if saving fails, the previous order stays active and an error appears in the status line.
 
 The config location is resolved in order: `%OneDriveCommercial%` → `%OneDrive%` → `%USERPROFILE%`.
 
